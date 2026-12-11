@@ -90,3 +90,23 @@ shows the diff from the common ancestor to `feature-branch`, ignoring the
 checkout's index and working-tree changes. Repository `.gitattributes` are read
 from the base commit. Buke does not fetch missing history. To pass the same
 input to a provider, replace `--dry-run` with `--provider-exec /absolute/path/to/provider`.
+
+## Reuse approvals locally (opt-in)
+
+Append `--cache --cache-context <id>` to a provider-backed staged or local-ref
+review:
+
+```bash
+buke review --provider-exec /absolute/path/to/provider --cache --cache-context config-v1
+```
+
+Use a non-secret ID of 1–128 ASCII characters. Start with a letter or digit;
+the remaining characters can also include `.`, `_`, `:`, or `-`. Change the ID
+whenever the model, endpoint, options, or other verdict-affecting settings
+change. Buke cannot infer the effective configuration of an arbitrary executable.
+
+Buke caches only approvals for the complete review in the private
+`$HOME/.buke-cache` directory, outside the checkout. Entries contain only a key
+and an approval marker; they contain no rules, diff, response, or credentials.
+If Buke cannot verify that the directory and entry are private, it runs a live
+review instead. Dry runs and installed hooks never use the cache.

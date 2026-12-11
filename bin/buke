@@ -31,6 +31,23 @@ print_ref_usage() {
     '       buke review --base-ref <ref> --head-ref <ref> --provider-exec <absolute-path>'
 }
 
+print_cache_usage() {
+  printf '%s\n' \
+    '       buke review --provider-exec <absolute-path> --cache --cache-context <id>' \
+    '       buke review --base-ref <ref> --head-ref <ref> --provider-exec <absolute-path> --cache --cache-context <id>'
+}
+
+parse_cache_options() {
+  local LC_ALL=C
+  if [[ $# -ne 3 || $1 != --cache || $2 != --cache-context ||
+        ! $3 =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ ]]; then
+    printf '%s\n' 'buke: --cache requires --cache-context with a non-secret identifier (1-128 letters, digits, or . _ : -)' >&2
+    print_cache_usage >&2
+    return 2
+  fi
+  cache_context=$3
+}
+
 validate_provider() {
   if [[ $1 != /* || ! -f "$1" || ! -x "$1" ]]; then
     printf '%s\n' 'buke: --provider-exec requires an absolute path to an executable file' >&2
@@ -92,6 +109,7 @@ case "${1:-}" in
     [[ $# -eq 1 ]] || usage
     print_usage
     print_ref_usage
+    print_cache_usage
     ;;
   diff) show_diff ;;
   rules) show_rules ;;
@@ -108,21 +126,26 @@ case "${1:-}" in
   review)
     provider=''
     ref_review=''
+    cache_context=''
     if [[ ${2:-} == --base-ref ]]; then
       if [[ ${3:-} == '' || ${3:-} == --* || ${4:-} != --head-ref ||
             ${5:-} == '' || ${5:-} == --* ]] ||
          ! { [[ $# -eq 6 && ${6:-} == --dry-run ]] ||
-             [[ $# -eq 7 && ${6:-} == --provider-exec ]]; }; then
+             [[ $# -eq 7 && ${6:-} == --provider-exec ]] ||
+             [[ $# -gt 7 && $6 == --provider-exec && ( $8 == --cache || $8 == --cache-context ) ]]; }; then
         print_ref_usage >&2
         exit 2
       fi
       ref_review=1
       if [[ $6 == --provider-exec ]]; then
         provider=$7
+        if [[ $# -gt 7 ]]; then parse_cache_options "${@:8}" || exit $?; fi
         validate_provider "$provider" || exit $?
       fi
-    elif [[ $# -eq 3 && $2 == --provider-exec ]]; then
+    elif [[ $# -eq 3 && $2 == --provider-exec ]] ||
+         [[ $# -gt 3 && $2 == --provider-exec && ( $4 == --cache || $4 == --cache-context ) ]]; then
       provider=$3
+      if [[ $# -gt 3 ]]; then parse_cache_options "${@:4}" || exit $?; fi
       validate_provider "$provider" || exit $?
     else
       [[ $# -eq 2 && $2 == --dry-run ]] || usage
@@ -153,8 +176,23 @@ case "${1:-}" in
     fi
 
     load_review_module providers || exit $?
+    cache_result=''
+    if [[ -n $cache_context ]] && load_review_module cache >/dev/null 2>&1; then
+      review_mode=staged
+      if [[ -n $ref_review ]]; then review_mode=refs; fi
+      cache_result=$(review_cache probe "$review_mode" "$provider" "$scratch/input" "$cache_context") ||
+        cache_result=''
+    fi
+    if [[ $cache_result == hit:* ]]; then
+      review_approved
+      exit $?
+    fi
     run_review_provider "$provider" "$scratch/input"
-    exit $?
+    result=$?
+    if [[ $result == 0 && $cache_result == miss:* ]]; then
+      review_cache store "$review_mode" "$provider" "$scratch/input" "$cache_context" "${cache_result#miss:}" || :
+    fi
+    exit "$result"
     ;;
   *) usage ;;
 esac
