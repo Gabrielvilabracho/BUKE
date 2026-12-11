@@ -1,0 +1,22 @@
+name: Linux cache ACL diagnostic
+
+on:
+  push:
+    branches: [diagnostics/buke-linux-acl]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the diagnostic branch
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+        env:
+          GIT_DEFAULT_HASH: sha256
+      - name: Probe cache approval with a Linux POSIX ACL
+        run: bash .github/diagnostics/linux-cache-acl.sh
