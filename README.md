@@ -110,3 +110,15 @@ Buke caches only approvals for the complete review in the private
 and an approval marker; they contain no rules, diff, response, or credentials.
 If Buke cannot verify that the directory and entry are private, it runs a live
 review instead. Dry runs and installed hooks never use the cache.
+
+## Run the tests
+
+From the repository root, with Bash, Python 3, and a Git version that supports `git hook run`:
+
+```bash
+bash tests/run.sh
+```
+
+The runner reports each of the eight suites, continues after a failure, and
+returns the first failure's exit code. The tests use mock providers and loopback
+HTTP; they do not need provider credentials.
