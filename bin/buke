@@ -16,9 +16,36 @@ show_rules() {
   exec cat -- "$rules_file"
 }
 
+print_usage() {
+  printf '%s\n' 'Usage: buke {diff|rules|review --dry-run|review --provider-exec <absolute-path>|install --provider-exec <absolute-path>|uninstall --provider-exec <absolute-path>}'
+}
+
 usage() {
-  printf '%s\n' 'Usage: buke {diff|rules|review --dry-run|review --provider-exec <absolute-path>|install --provider-exec <absolute-path>|uninstall --provider-exec <absolute-path>}' >&2
+  print_usage >&2
   exit 2
+}
+
+print_ref_usage() {
+  printf '%s\n' \
+    '       buke review --base-ref <ref> --head-ref <ref> --dry-run' \
+    '       buke review --base-ref <ref> --head-ref <ref> --provider-exec <absolute-path>'
+}
+
+print_cache_usage() {
+  printf '%s\n' \
+    '       buke review --provider-exec <absolute-path> --cache --cache-context <id>' \
+    '       buke review --base-ref <ref> --head-ref <ref> --provider-exec <absolute-path> --cache --cache-context <id>'
+}
+
+parse_cache_options() {
+  local LC_ALL=C
+  if [[ $# -ne 3 || $1 != --cache || $2 != --cache-context ||
+        ! $3 =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ ]]; then
+    printf '%s\n' 'buke: --cache requires --cache-context with a non-secret identifier (1-128 letters, digits, or . _ : -)' >&2
+    print_cache_usage >&2
+    return 2
+  fi
+  cache_context=$3
 }
 
 validate_provider() {
@@ -49,6 +76,24 @@ load_hooks() {
   source "${source_path%/*}/../lib/hooks.sh"
 }
 
+load_review_module() {
+  local source_path=${BASH_SOURCE[0]}
+  if [[ -L "$source_path" ]]; then
+    # Use review's existing Python dependency and keep trailing newlines in paths.
+    if ! IFS= read -r -d '' source_path < <(command python3 -I -S -c '
+import os
+import sys
+
+sys.stdout.buffer.write(os.fsencode(os.path.realpath(sys.argv[1])) + b"\0")
+' "$source_path" 2>/dev/null); then
+      printf '%s\n' 'Review provider failed.' >&2
+      return 3
+    fi
+  fi
+  [[ $source_path == */* ]] || source_path="./$source_path"
+  source "${source_path%/*}/../lib/$1.sh"
+}
+
 render_review() {
   printf '%s\n' '=== Project rules ===' || return
   cat -- "$1/rules" || return
@@ -60,6 +105,12 @@ render_review() {
 }
 
 case "${1:-}" in
+  --help)
+    [[ $# -eq 1 ]] || usage
+    print_usage
+    print_ref_usage
+    print_cache_usage
+    ;;
   diff) show_diff ;;
   rules) show_rules ;;
   install)
@@ -74,8 +125,27 @@ case "${1:-}" in
     ;;
   review)
     provider=''
-    if [[ $# -eq 3 && $2 == --provider-exec ]]; then
+    ref_review=''
+    cache_context=''
+    if [[ ${2:-} == --base-ref ]]; then
+      if [[ ${3:-} == '' || ${3:-} == --* || ${4:-} != --head-ref ||
+            ${5:-} == '' || ${5:-} == --* ]] ||
+         ! { [[ $# -eq 6 && ${6:-} == --dry-run ]] ||
+             [[ $# -eq 7 && ${6:-} == --provider-exec ]] ||
+             [[ $# -gt 7 && $6 == --provider-exec && ( $8 == --cache || $8 == --cache-context ) ]]; }; then
+        print_ref_usage >&2
+        exit 2
+      fi
+      ref_review=1
+      if [[ $6 == --provider-exec ]]; then
+        provider=$7
+        if [[ $# -gt 7 ]]; then parse_cache_options "${@:8}" || exit $?; fi
+        validate_provider "$provider" || exit $?
+      fi
+    elif [[ $# -eq 3 && $2 == --provider-exec ]] ||
+         [[ $# -gt 3 && $2 == --provider-exec && ( $4 == --cache || $4 == --cache-context ) ]]; then
       provider=$3
+      if [[ $# -gt 3 ]]; then parse_cache_options "${@:4}" || exit $?; fi
       validate_provider "$provider" || exit $?
     else
       [[ $# -eq 2 && $2 == --dry-run ]] || usage
@@ -84,11 +154,16 @@ case "${1:-}" in
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/buke-review.XXXXXXXX") || exit 1
     trap 'rm -rf -- "$scratch"' EXIT
 
-    # Collect both inputs before writing any review output.
-    (show_rules) > "$scratch/rules" || exit $?
-    if ! (show_diff) > "$scratch/diff"; then
-      printf '%s\n' 'buke: cannot get the staged diff' >&2
-      exit 1
+    if [[ -n $ref_review ]]; then
+      load_review_module pr_mode || exit $?
+      prepare_pr_review "$3" "$5" "$scratch" || exit $?
+    else
+      # Collect both inputs before writing any review output.
+      (show_rules) > "$scratch/rules" || exit $?
+      if ! (show_diff) > "$scratch/diff"; then
+        printf '%s\n' 'buke: cannot get the staged diff' >&2
+        exit 1
+      fi
     fi
 
     if [[ -z $provider ]]; then
@@ -100,21 +175,24 @@ case "${1:-}" in
       exit 1
     fi
 
-    # Use execv so an unrecognized executable is not interpreted by Bash.
-    command python3 -I -S -c '
-import os
-import sys
-
-try:
-    os.execv(sys.argv[1], sys.argv[1:])
-except OSError:
-    sys.exit(126)
-' "$provider" < "$scratch/input" > /dev/null 2>&1
-    case $? in
-      0) printf '%s\n' 'Review passed.'; exit 0 ;;
-      1) printf '%s\n' 'Review rejected.'; exit 1 ;;
-      *) printf '%s\n' 'Review provider failed.' >&2; exit 3 ;;
-    esac
+    load_review_module providers || exit $?
+    cache_result=''
+    if [[ -n $cache_context ]] && load_review_module cache >/dev/null 2>&1; then
+      review_mode=staged
+      if [[ -n $ref_review ]]; then review_mode=refs; fi
+      cache_result=$(review_cache probe "$review_mode" "$provider" "$scratch/input" "$cache_context") ||
+        cache_result=''
+    fi
+    if [[ $cache_result == hit:* ]]; then
+      review_approved
+      exit $?
+    fi
+    run_review_provider "$provider" "$scratch/input"
+    result=$?
+    if [[ $result == 0 && $cache_result == miss:* ]]; then
+      review_cache store "$review_mode" "$provider" "$scratch/input" "$cache_context" "${cache_result#miss:}" || :
+    fi
+    exit "$result"
     ;;
   *) usage ;;
 esac

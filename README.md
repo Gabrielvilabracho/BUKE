@@ -76,3 +76,49 @@ MOCK
 | `3` | The provider failed; no verdict was obtained. | Blocks the commit. |
 
 The mock returns `77` to simulate a provider failure; Buke reports that as `3`, not as a rejection. The staged content reaches the mock, but the edit made after `git add` does not. The temporary repository is removed when the example exits.
+
+## Review two local Git refs
+
+Preview a committed comparison without calling a provider:
+
+```bash
+buke review --base-ref main --head-ref feature-branch --dry-run
+```
+
+Both refs must resolve to local commits. Buke uses `AGENTS.md` from `main` and
+shows the diff from the common ancestor to `feature-branch`, ignoring the
+checkout's index and working-tree changes. Repository `.gitattributes` are read
+from the base commit. Buke does not fetch missing history. To pass the same
+input to a provider, replace `--dry-run` with `--provider-exec /absolute/path/to/provider`.
+
+## Reuse approvals locally (opt-in)
+
+Append `--cache --cache-context <id>` to a provider-backed staged or local-ref
+review:
+
+```bash
+buke review --provider-exec /absolute/path/to/provider --cache --cache-context config-v1
+```
+
+Use a non-secret ID of 1–128 ASCII characters. Start with a letter or digit;
+the remaining characters can also include `.`, `_`, `:`, or `-`. Change the ID
+whenever the model, endpoint, options, or other verdict-affecting settings
+change. Buke cannot infer the effective configuration of an arbitrary executable.
+
+Buke caches only approvals for the complete review in the private
+`$HOME/.buke-cache` directory, outside the checkout. Entries contain only a key
+and an approval marker; they contain no rules, diff, response, or credentials.
+If Buke cannot verify that the directory and entry are private, it runs a live
+review instead. Dry runs and installed hooks never use the cache.
+
+## Run the tests
+
+From the repository root, with Bash, Python 3, and a Git version that supports `git hook run`:
+
+```bash
+bash tests/run.sh
+```
+
+The runner reports each of the eight suites, continues after a failure, and
+returns the first failure's exit code. The tests use mock providers and loopback
+HTTP; they do not need provider credentials.

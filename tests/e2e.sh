@@ -36,8 +36,9 @@ provider="$scratch/provider's \"mock\""
 mkdir -p "$HOME" "$TMPDIR" "$scratch/template" "$tool_dir/bin" "$tool_dir/lib" "$repo/nested" ||
   fail 'cannot create fixture directories'
 : > "$GIT_CONFIG_GLOBAL" || fail 'cannot create isolated Git configuration'
-cp -p "$root/bin/buke" "$buke" && cp "$root/lib/hooks.sh" "$tool_dir/lib/hooks.sh" ||
-  fail 'cannot copy the Buke CLI and hook module'
+cp -p "$root/bin/buke" "$buke" &&
+  cp "$root/lib/hooks.sh" "$root/lib/providers.sh" "$tool_dir/lib/" ||
+  fail 'cannot copy the Buke CLI and modules'
 [[ -x "$buke" ]] || fail 'the Buke executable is not executable'
 
 cat > "$provider" <<'EOF' || fail 'cannot write the mock provider'
@@ -94,6 +95,33 @@ check_review() {
 check_review 0 0 'Review passed.'
 check_review 1 1 'Review rejected.'
 check_review 77 3 'Review provider failed.'
+
+check_direct_review() {
+  local label=$1
+  shift
+  rm -f -- "$RECEIPT" || fail 'cannot reset captured provider input'
+  MOCK_STATUS=0 "$@" review --provider-exec "$provider" \
+    > "$scratch/stdout" 2> "$scratch/stderr" || fail "$label: review did not exit 0"
+  printf '%s\n' 'Review passed.' | cmp -s - "$scratch/stdout" ||
+    fail "$label: unexpected stdout"
+  [[ ! -s "$scratch/stderr" ]] || fail "$label: unexpected stderr"
+  cmp -s "$scratch/expected-input" "$RECEIPT" ||
+    fail "$label: provider input did not match"
+}
+
+minpath="$scratch/review-path"
+mkdir "$minpath" || fail 'cannot create restricted PATH fixture'
+for utility in bash git mktemp cat tail cmp python3 rm; do
+  utility_path=$(command -v "$utility") || fail "missing prerequisite: $utility"
+  ln -s "$utility_path" "$minpath/$utility" ||
+    fail "cannot set up restricted PATH: $utility"
+done
+check_direct_review 'review without dirname on PATH' env PATH="$minpath" "$buke"
+
+ln -s "$buke" "$PWD/"$'review-target\n' &&
+  ln -s $'review-target\n' "$PWD/review-link" ||
+  fail 'cannot create relative symlink chain'
+check_direct_review 'relative symlink target ending in newline' ./review-link
 
 hook_mode() {
   local listing
