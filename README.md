@@ -76,3 +76,17 @@ MOCK
 | `3` | The provider failed; no verdict was obtained. | Blocks the commit. |
 
 The mock returns `77` to simulate a provider failure; Buke reports that as `3`, not as a rejection. The staged content reaches the mock, but the edit made after `git add` does not. The temporary repository is removed when the example exits.
+
+## Review two local Git refs
+
+Preview a committed comparison without calling a provider:
+
+```bash
+buke review --base-ref main --head-ref feature-branch --dry-run
+```
+
+Both refs must resolve to local commits. Buke uses `AGENTS.md` from `main` and
+shows the diff from the common ancestor to `feature-branch`, ignoring the
+checkout's index and working-tree changes. Repository `.gitattributes` are read
+from the base commit. Buke does not fetch missing history. To pass the same
+input to a provider, replace `--dry-run` with `--provider-exec /absolute/path/to/provider`.

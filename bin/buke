@@ -16,9 +16,19 @@ show_rules() {
   exec cat -- "$rules_file"
 }
 
+print_usage() {
+  printf '%s\n' 'Usage: buke {diff|rules|review --dry-run|review --provider-exec <absolute-path>|install --provider-exec <absolute-path>|uninstall --provider-exec <absolute-path>}'
+}
+
 usage() {
-  printf '%s\n' 'Usage: buke {diff|rules|review --dry-run|review --provider-exec <absolute-path>|install --provider-exec <absolute-path>|uninstall --provider-exec <absolute-path>}' >&2
+  print_usage >&2
   exit 2
+}
+
+print_ref_usage() {
+  printf '%s\n' \
+    '       buke review --base-ref <ref> --head-ref <ref> --dry-run' \
+    '       buke review --base-ref <ref> --head-ref <ref> --provider-exec <absolute-path>'
 }
 
 validate_provider() {
@@ -49,7 +59,7 @@ load_hooks() {
   source "${source_path%/*}/../lib/hooks.sh"
 }
 
-load_review_providers() {
+load_review_module() {
   local source_path=${BASH_SOURCE[0]}
   if [[ -L "$source_path" ]]; then
     # Use review's existing Python dependency and keep trailing newlines in paths.
@@ -64,7 +74,7 @@ sys.stdout.buffer.write(os.fsencode(os.path.realpath(sys.argv[1])) + b"\0")
     fi
   fi
   [[ $source_path == */* ]] || source_path="./$source_path"
-  source "${source_path%/*}/../lib/providers.sh"
+  source "${source_path%/*}/../lib/$1.sh"
 }
 
 render_review() {
@@ -78,6 +88,11 @@ render_review() {
 }
 
 case "${1:-}" in
+  --help)
+    [[ $# -eq 1 ]] || usage
+    print_usage
+    print_ref_usage
+    ;;
   diff) show_diff ;;
   rules) show_rules ;;
   install)
@@ -92,7 +107,21 @@ case "${1:-}" in
     ;;
   review)
     provider=''
-    if [[ $# -eq 3 && $2 == --provider-exec ]]; then
+    ref_review=''
+    if [[ ${2:-} == --base-ref ]]; then
+      if [[ ${3:-} == '' || ${3:-} == --* || ${4:-} != --head-ref ||
+            ${5:-} == '' || ${5:-} == --* ]] ||
+         ! { [[ $# -eq 6 && ${6:-} == --dry-run ]] ||
+             [[ $# -eq 7 && ${6:-} == --provider-exec ]]; }; then
+        print_ref_usage >&2
+        exit 2
+      fi
+      ref_review=1
+      if [[ $6 == --provider-exec ]]; then
+        provider=$7
+        validate_provider "$provider" || exit $?
+      fi
+    elif [[ $# -eq 3 && $2 == --provider-exec ]]; then
       provider=$3
       validate_provider "$provider" || exit $?
     else
@@ -102,11 +131,16 @@ case "${1:-}" in
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/buke-review.XXXXXXXX") || exit 1
     trap 'rm -rf -- "$scratch"' EXIT
 
-    # Collect both inputs before writing any review output.
-    (show_rules) > "$scratch/rules" || exit $?
-    if ! (show_diff) > "$scratch/diff"; then
-      printf '%s\n' 'buke: cannot get the staged diff' >&2
-      exit 1
+    if [[ -n $ref_review ]]; then
+      load_review_module pr_mode || exit $?
+      prepare_pr_review "$3" "$5" "$scratch" || exit $?
+    else
+      # Collect both inputs before writing any review output.
+      (show_rules) > "$scratch/rules" || exit $?
+      if ! (show_diff) > "$scratch/diff"; then
+        printf '%s\n' 'buke: cannot get the staged diff' >&2
+        exit 1
+      fi
     fi
 
     if [[ -z $provider ]]; then
@@ -118,7 +152,7 @@ case "${1:-}" in
       exit 1
     fi
 
-    load_review_providers || exit $?
+    load_review_module providers || exit $?
     run_review_provider "$provider" "$scratch/input"
     exit $?
     ;;
