@@ -49,6 +49,24 @@ load_hooks() {
   source "${source_path%/*}/../lib/hooks.sh"
 }
 
+load_review_providers() {
+  local source_path=${BASH_SOURCE[0]}
+  if [[ -L "$source_path" ]]; then
+    # Use review's existing Python dependency and keep trailing newlines in paths.
+    if ! IFS= read -r -d '' source_path < <(command python3 -I -S -c '
+import os
+import sys
+
+sys.stdout.buffer.write(os.fsencode(os.path.realpath(sys.argv[1])) + b"\0")
+' "$source_path" 2>/dev/null); then
+      printf '%s\n' 'Review provider failed.' >&2
+      return 3
+    fi
+  fi
+  [[ $source_path == */* ]] || source_path="./$source_path"
+  source "${source_path%/*}/../lib/providers.sh"
+}
+
 render_review() {
   printf '%s\n' '=== Project rules ===' || return
   cat -- "$1/rules" || return
@@ -100,21 +118,9 @@ case "${1:-}" in
       exit 1
     fi
 
-    # Use execv so an unrecognized executable is not interpreted by Bash.
-    command python3 -I -S -c '
-import os
-import sys
-
-try:
-    os.execv(sys.argv[1], sys.argv[1:])
-except OSError:
-    sys.exit(126)
-' "$provider" < "$scratch/input" > /dev/null 2>&1
-    case $? in
-      0) printf '%s\n' 'Review passed.'; exit 0 ;;
-      1) printf '%s\n' 'Review rejected.'; exit 1 ;;
-      *) printf '%s\n' 'Review provider failed.' >&2; exit 3 ;;
-    esac
+    load_review_providers || exit $?
+    run_review_provider "$provider" "$scratch/input"
+    exit $?
     ;;
   *) usage ;;
 esac
