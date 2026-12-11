@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+
+show_diff() {
+  exec git diff --cached --no-ext-diff --no-textconv --
+}
+
+show_rules() {
+  if ! repo_root=$(git rev-parse --show-toplevel); then
+    exit 1
+  fi
+  rules_file="$repo_root/AGENTS.md"
+  if [[ ! -f "$rules_file" || ! -r "$rules_file" ]]; then
+    printf 'buke: cannot read %s (missing or unreadable)\n' "$rules_file" >&2
+    exit 1
+  fi
+  exec cat -- "$rules_file"
+}
+
+usage() {
+  printf '%s\n' 'Usage: buke {diff|rules|review --dry-run|review --provider-exec <absolute-path>|install --provider-exec <absolute-path>|uninstall --provider-exec <absolute-path>}' >&2
+  exit 2
+}
+
+validate_provider() {
+  if [[ $1 != /* || ! -f "$1" || ! -x "$1" ]]; then
+    printf '%s\n' 'buke: --provider-exec requires an absolute path to an executable file' >&2
+    return 2
+  fi
+}
+
+buke_executable_path() {
+  local buke_dir
+  buke_dir=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd -P) || return 1
+  printf '%s/%s\n' "$buke_dir" "${BASH_SOURCE[0]##*/}"
+}
+
+load_hooks() {
+  local source_path target
+  # Resolve the module independently of CDPATH and the historical hook path.
+  source_path=$(CDPATH= buke_executable_path) || return 1
+  # Follow links only for module lookup; generated hooks keep the invoked path.
+  while [[ -L "$source_path" ]]; do
+    target=$(readlink "$source_path") || return 1
+    case $target in
+      /*) source_path=$target ;;
+      *) source_path="${source_path%/*}/$target" ;;
+    esac
+  done
+  source "${source_path%/*}/../lib/hooks.sh"
+}
+
+render_review() {
+  printf '%s\n' '=== Project rules ===' || return
+  cat -- "$1/rules" || return
+  if [[ -s "$1/rules" ]] && ! tail -c 1 "$1/rules" | cmp -s - <(printf '\n'); then
+    printf '\n' || return
+  fi
+  printf '%s\n' '=== Staged diff ===' || return
+  cat -- "$1/diff"
+}
+
+case "${1:-}" in
+  diff) show_diff ;;
+  rules) show_rules ;;
+  install)
+    [[ $# -eq 3 && $2 == --provider-exec ]] || usage
+    load_hooks || exit 1
+    install_hook "$3"
+    ;;
+  uninstall)
+    [[ $# -eq 3 && $2 == --provider-exec ]] || usage
+    load_hooks || exit 1
+    uninstall_hook "$3"
+    ;;
+  review)
+    provider=''
+    if [[ $# -eq 3 && $2 == --provider-exec ]]; then
+      provider=$3
+      validate_provider "$provider" || exit $?
+    else
+      [[ $# -eq 2 && $2 == --dry-run ]] || usage
+    fi
+
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/buke-review.XXXXXXXX") || exit 1
+    trap 'rm -rf -- "$scratch"' EXIT
+
+    # Collect both inputs before writing any review output.
+    (show_rules) > "$scratch/rules" || exit $?
+    if ! (show_diff) > "$scratch/diff"; then
+      printf '%s\n' 'buke: cannot get the staged diff' >&2
+      exit 1
+    fi
+
+    if [[ -z $provider ]]; then
+      render_review "$scratch"
+      exit $?
+    fi
+    if ! render_review "$scratch" > "$scratch/input"; then
+      printf '%s\n' 'buke: cannot prepare review input' >&2
+      exit 1
+    fi
+
+    # Use execv so an unrecognized executable is not interpreted by Bash.
+    command python3 -I -S -c '
+import os
+import sys
+
+try:
+    os.execv(sys.argv[1], sys.argv[1:])
+except OSError:
+    sys.exit(126)
+' "$provider" < "$scratch/input" > /dev/null 2>&1
+    case $? in
+      0) printf '%s\n' 'Review passed.'; exit 0 ;;
+      1) printf '%s\n' 'Review rejected.'; exit 1 ;;
+      *) printf '%s\n' 'Review provider failed.' >&2; exit 3 ;;
+    esac
+    ;;
+  *) usage ;;
+esac
