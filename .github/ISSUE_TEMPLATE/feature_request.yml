@@ -1,0 +1,42 @@
+name: Feature Request
+description: Suggest a new feature or improvement for Buke.
+labels: ["enhancement", "status:needs-review"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A maintainer decides whether this issue moves to `status:approved` or `status:rejected`.
+        Do not open a pull request before a maintainer approves this issue (`status:approved`).
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and how does Buke fall short today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed_solution
+    attributes:
+      label: Proposed Solution
+      description: Describe the behavior you want. Include a usage example if it helps.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: affected_area
+    attributes:
+      label: Affected Area
+      description: Select the Buke area most affected by this request.
+      options:
+        - CLI
+        - Hooks
+        - Adapters
+        - Ref-based Review
+        - Cache
+        - CI
+        - Documentation
+    validations:
+      required: true
