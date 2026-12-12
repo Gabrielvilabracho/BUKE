@@ -122,3 +122,5 @@ bash tests/run.sh
 The runner reports each of the eight suites, continues after a failure, and
 returns the first failure's exit code. The tests use mock providers and loopback
 HTTP; they do not need provider credentials.
+
+<!-- Temporary change for the issue approval workflow smoke test. Do not merge. -->
