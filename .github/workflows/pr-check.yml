@@ -1,0 +1,160 @@
+name: Buke Issue Approval
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions:
+  issues: read
+
+jobs:
+  check-issue:
+    name: Verify linked issue approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      # Use only the base workflow and read the event payload as data. Never check out PR code.
+      - name: Verify the Buke issue on GitHub
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import http.client
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          repo = "Gabrielvilabracho/BUKE"
+          api = "api.github.com"
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          body = event["pull_request"].get("body") or ""
+
+          def prose_lines(markdown):
+              """Do not treat examples in comments or code as closing links."""
+              fence = None
+              in_comment = False
+              for line in markdown.splitlines():
+                  if fence:
+                      if re.fullmatch(rf" {{0,3}}{fence[0]}{{{len(fence)},}}[ \t]*", line):
+                          fence = None
+                          yield ""
+                      continue
+                  if not in_comment:
+                      opener = re.match(r" {0,3}(`{3,}|~{3,})", line)
+                      if opener:
+                          fence = opener[1]
+                          yield ""
+                          continue
+                      if line.startswith(("    ", "\t")) or line.lstrip().startswith(">"):
+                          yield ""
+                          continue
+                  prose = []
+                  while line:
+                      if in_comment:
+                          _, end, line = line.partition("-->")
+                          if not end:
+                              break
+                          in_comment = False
+                      else:
+                          before, start, line = line.partition("<!--")
+                          prose.append(before)
+                          in_comment = bool(start)
+                          if start:
+                              prose.append(" ")
+                  yield "".join(prose)
+
+          def mask_code_spans(block):
+              # Match equal-length delimiter runs. A longer run can surround
+              # literal backticks, and a span can contain line breaks.
+              runs = list(re.finditer(r"`+", block))
+              later_by_width = {}
+              closing = {}
+              for run in reversed(runs):
+                  width = len(run[0])
+                  start = run.start()
+                  escape_start = start
+                  while escape_start > 0 and block[escape_start - 1] == "\\":
+                      escape_start -= 1
+                  start += (start - escape_start) % 2
+                  opening_width = run.end() - start
+                  if opening_width in later_by_width:
+                      closing[run.start()] = (start, later_by_width[opening_width])
+                  later_by_width[width] = run.end()
+              parts = []
+              cursor = 0
+              for run in runs:
+                  if run.start() < cursor or run.start() not in closing:
+                      continue
+                  start, end = closing[run.start()]
+                  parts.append(block[cursor:start])
+                  # Keep a non-whitespace marker on every masked line so
+                  # removing code cannot turn partial text into a link.
+                  parts.append("`" + "\n`" * block.count("\n", start, end))
+                  cursor = end
+              return "".join(parts) + block[cursor:]
+
+          blocks = re.split(r"(?m)(\n[ \t]*\n|^ {0,3}#{1,6}(?:[ \t][^\n]*)?$)", "\n".join(prose_lines(body)))
+          prose = "".join(map(mask_code_spans, blocks)).splitlines()
+          slug = r"[\w.-]+/[\w.-]+"
+          reference = rf"(?:{slug})?#[0-9]+|https://github\.com/{slug}/(?:issues|pull)/[0-9]+"
+          closing_refs = re.findall(
+              rf"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:{reference})",
+              "\n".join(prose),
+              re.IGNORECASE | re.ASCII,
+          )
+          if len(closing_refs) > 1:
+              sys.exit("The closing reference is ambiguous. Use exactly one Closes #<issue-number> line.")
+
+          standalone = re.compile(rf" {{0,3}}Closes[ \t]+({reference})[ \t]*", re.IGNORECASE | re.ASCII)
+          links = [match[1] for line in prose if (match := standalone.fullmatch(line))]
+          if len(links) != 1:
+              sys.exit("Add a standalone Closes #<issue-number> line to the PR description.")
+
+          target = links[0]
+          if "#" in target:
+              owner_repo, number = target.split("#")
+              kind = "issues"
+          else:
+              owner, name, kind, number = target.split("/")[-4:]
+              owner_repo = f"{owner}/{name}"
+          if owner_repo and owner_repo.lower() != repo.lower():
+              sys.exit(f"The closing reference points to another repository. Link an issue in {repo}.")
+          if kind.lower() != "issues":
+              sys.exit("The closing reference is a pull request, not an issue.")
+          if not re.fullmatch(r"[1-9][0-9]{0,9}", number):
+              sys.exit("The closing reference must use a positive GitHub issue number.")
+
+          token = os.environ.get("GITHUB_TOKEN")
+          if not token:
+              sys.exit("Cannot verify issue approval: the GitHub Actions token is unavailable.")
+          client = http.client.HTTPSConnection(api, timeout=15)
+          try:
+              client.request("GET", f"/repos/{repo}/issues/{number}", headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {token}",
+                  "User-Agent": "buke-issue-approval-check",
+              })
+              response = client.getresponse()
+              if response.status != 200:
+                  sys.exit(f"Cannot verify issue #{number} in {repo}: GitHub returned HTTP {response.status}.")
+              issue = json.loads(response.read())
+          except (OSError, http.client.HTTPException, ValueError):
+              sys.exit(f"Cannot verify issue #{number} in {repo}: the GitHub query or response failed.")
+          finally:
+              client.close()
+
+          if (not isinstance(issue, dict) or issue.get("number") != int(number)
+                  or str(issue.get("repository_url")).lower() != f"https://{api}/repos/{repo}".lower()):
+              sys.exit(f"Cannot verify issue #{number}: GitHub did not return the expected issue in {repo}.")
+          if "pull_request" in issue:
+              sys.exit(f"#{number} in {repo} is a pull request, not an issue.")
+          labels = issue.get("labels")
+          if not isinstance(labels, list) or not all(isinstance(label, dict) for label in labels):
+              sys.exit(f"Cannot verify issue #{number}: GitHub did not return a valid label list.")
+          if not any(label.get("name") == "status:approved" for label in labels):
+              sys.exit(f"Issue #{number} in {repo} does not have status:approved. A maintainer must approve it.")
+          print(f"Issue #{number} in {repo} has status:approved.")
+          PY
